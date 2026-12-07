@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 
@@ -33,15 +34,31 @@ class TapService : AccessibilityService() {
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> reload() }
 
     override fun onServiceConnected() {
-        super.onServiceConnected()
-        reload()
-        Store.prefs(this).registerOnSharedPreferenceChangeListener(prefListener)
+        try {
+            super.onServiceConnected()
+            reload()
+            Store.prefs(this).registerOnSharedPreferenceChangeListener(prefListener)
+            val info = serviceInfo
+            DebugLog.add(this, "Servicio CONECTADO. flags=${info?.flags} capacidades=${info?.capabilities} botones=${mappings.size} juegos=${apps.size}")
+        } catch (e: Throwable) {
+            DebugLog.add(this, "ERROR en onServiceConnected: " + Log.getStackTraceString(e).take(1200))
+        }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        Store.prefs(this).unregisterOnSharedPreferenceChangeListener(prefListener)
-        releaseAll()
+        DebugLog.add(this, "Servicio DESCONECTADO (lo apagó el sistema o el usuario)")
+        try {
+            Store.prefs(this).unregisterOnSharedPreferenceChangeListener(prefListener)
+            releaseAll()
+        } catch (e: Throwable) {
+            DebugLog.add(this, "ERROR en onUnbind: " + Log.getStackTraceString(e).take(800))
+        }
         return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        DebugLog.add(this, "Servicio destruido")
+        super.onDestroy()
     }
 
     private fun reload() {
@@ -50,28 +67,43 @@ class TapService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkg = event.packageName?.toString() ?: return
-        if (pkg in IGNORED_PACKAGES) return
-        if (pkg != currentPkg) {
-            currentPkg = pkg
-            releaseAll()
+        try {
+            if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+            val pkg = event.packageName?.toString() ?: return
+            if (pkg in IGNORED_PACKAGES) return
+            if (pkg != currentPkg) {
+                currentPkg = pkg
+                DebugLog.add(this, "App en pantalla: $pkg (elegida=${pkg in apps})")
+                releaseAll()
+            }
+        } catch (e: Throwable) {
+            DebugLog.add(this, "ERROR en onAccessibilityEvent: " + Log.getStackTraceString(e).take(800))
         }
     }
 
     override fun onInterrupt() {
+        DebugLog.add(this, "onInterrupt (el sistema interrumpió el servicio)")
         releaseAll()
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        val pkg = currentPkg ?: return false
-        if (pkg !in apps) return false
-        val point = mappings[event.keyCode] ?: return false
-        when (event.action) {
-            KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) press(event.keyCode, point)
-            KeyEvent.ACTION_UP -> release(event.keyCode)
+        try {
+            val pkg = currentPkg
+            val point = mappings[event.keyCode]
+            if (point != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                DebugLog.add(this, "Tecla ${Store.keyName(event.keyCode)} mapeada; app=$pkg; juego elegido=${pkg != null && pkg in apps}")
+            }
+            if (pkg == null || pkg !in apps) return false
+            if (point == null) return false
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) press(event.keyCode, point)
+                KeyEvent.ACTION_UP -> release(event.keyCode)
+            }
+            return true
+        } catch (e: Throwable) {
+            DebugLog.add(this, "ERROR en onKeyEvent: " + Log.getStackTraceString(e).take(800))
+            return false
         }
-        return true
     }
 
     private fun press(key: Int, p: TapPoint) {
@@ -103,43 +135,51 @@ class TapService : AccessibilityService() {
      */
     private fun pump() {
         if (inFlight || active.isEmpty()) return
-        val builder = GestureDescription.Builder()
-        val finished = ArrayList<Int>()
-        for ((key, h) in active) {
-            val prev = h.stroke
-            val s: GestureDescription.StrokeDescription = if (prev == null) {
-                if (h.release) {
+        try {
+            val builder = GestureDescription.Builder()
+            val finished = ArrayList<Int>()
+            for ((key, h) in active) {
+                val prev = h.stroke
+                val s: GestureDescription.StrokeDescription = if (prev == null) {
+                    if (h.release) {
+                        finished.add(key)
+                        GestureDescription.StrokeDescription(h.path, 0, TAP_MS, false)
+                    } else {
+                        GestureDescription.StrokeDescription(h.path, 0, SEGMENT_MS, true)
+                    }
+                } else if (h.release) {
                     finished.add(key)
-                    GestureDescription.StrokeDescription(h.path, 0, TAP_MS, false)
+                    prev.continueStroke(h.path, 0, 1, false)
                 } else {
-                    GestureDescription.StrokeDescription(h.path, 0, SEGMENT_MS, true)
+                    prev.continueStroke(h.path, 0, SEGMENT_MS, true)
                 }
-            } else if (h.release) {
-                finished.add(key)
-                prev.continueStroke(h.path, 0, 1, false)
-            } else {
-                prev.continueStroke(h.path, 0, SEGMENT_MS, true)
+                h.stroke = s
+                builder.addStroke(s)
             }
-            h.stroke = s
-            builder.addStroke(s)
-        }
-        for (k in finished) active.remove(k)
+            for (k in finished) active.remove(k)
 
-        inFlight = true
-        val ok = dispatchGesture(builder.build(), object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                inFlight = false
-                pump()
-            }
+            inFlight = true
+            val ok = dispatchGesture(builder.build(), object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    inFlight = false
+                    pump()
+                }
 
-            override fun onCancelled(gestureDescription: GestureDescription?) {
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    inFlight = false
+                    active.clear()
+                    DebugLog.add(this@TapService, "Gesto cancelado por el sistema")
+                }
+            }, handler)
+            if (!ok) {
                 inFlight = false
                 active.clear()
+                DebugLog.add(this, "dispatchGesture devolvió false (el sistema rechazó el toque)")
             }
-        }, handler)
-        if (!ok) {
+        } catch (e: Throwable) {
             inFlight = false
             active.clear()
+            DebugLog.add(this, "ERROR al enviar el toque: " + Log.getStackTraceString(e).take(1000))
         }
     }
 
