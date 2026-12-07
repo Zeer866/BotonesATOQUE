@@ -48,6 +48,7 @@ class MainActivity : Activity() {
         root.addView(button("3) Agregar un botón → toque") {
             startActivity(Intent(this, CaptureActivity::class.java))
         })
+        root.addView(button("4) Ver registro de diagnóstico") { showLog() })
 
         val hint = TextView(this)
         hint.text = "Botones configurados (OK sobre uno para borrarlo):"
@@ -108,6 +109,16 @@ class MainActivity : Activity() {
                 "Abre Ajustes → Sistema → Accesibilidad y activa Botón a Toque",
                 Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun showLog() {
+        val text = DebugLog.read(this).ifEmpty { "(el registro está vacío)" }
+        AlertDialog.Builder(this)
+            .setTitle("Registro de diagnóstico")
+            .setMessage(text)
+            .setPositiveButton("Cerrar", null)
+            .setNegativeButton("Borrar") { _, _ -> DebugLog.clear(this) }
+            .show()
     }
 
     private fun confirmDelete(key: Int) {
