@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Botón a Toque</string>
+    <string name="service_description">Convierte botones del control remoto o del gamepad en toques en la pantalla, solo dentro de los juegos que elijas.</string>
+</resources>
